@@ -1,0 +1,17 @@
+{
+    "source_directory": "/media/jack/casaos-data/Downloads",
+    "target_directory": "/media/jack/casaos-data/Documents",
+    "categories": [
+        "facture",
+        "contrat",
+        "photo de vacances",
+        "document d'identité",
+        "bulletin de salaire",
+        "CV",
+        "présentation",
+        "spécifications",
+        "autre"
+    ],
+    "confidence_threshold": 0.7,
+    "other_category_name": "autre"
+}

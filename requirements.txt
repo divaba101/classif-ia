@@ -1,0 +1,32 @@
+# Web Framework & Real-time Communication
+Flask
+Flask-SocketIO
+
+# Machine Learning & AI
+# torch est le framework de deep learning sous-jacent
+torch
+# transformers fournit les modèles pré-entraînés (BART, CLIP)
+transformers
+# sentencepiece est une dépendance de certains tokenizers de transformers
+sentencepiece
+
+# File System Monitoring
+watchdog
+
+# Document Processing
+# PyMuPDF est utilisé pour l'extraction de texte rapide depuis les PDF
+PyMuPDF
+# Pillow est requis par transformers pour le traitement des images
+Pillow
+# python-docx est requis par transformers pour le traitement des fichiers word
+python-docx
+# openpyxl est requis par transformers pour le traitement des fichiers excel
+openpyxl
+
+# Process & System Utilities
+# psutil est utilisé pour gérer le processus du moteur (vérifier s'il existe, l'arrêter)
+psutil
+
+# Data Handling
+# pandas est utilisé pour écrire de manière structurée dans le fichier de log CSV
+pandas
