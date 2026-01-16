@@ -1,0 +1,46 @@
+body {
+    background-color: #f8f9fa;
+}
+
+.card {
+    margin-bottom: 1.5rem;
+}
+
+#log-container {
+    height: 500px;
+    background-color: #212529;
+    color: #f8f9fa;
+    font-family: 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+    font-size: 0.875em;
+    overflow-y: scroll;
+    border-radius: 0.25rem;
+    padding: 1rem;
+}
+
+#file-explorer {
+    height: 300px;
+    background-color: #e9ecef;
+    overflow-y: scroll;
+    font-family: monospace;
+    white-space: pre;
+    padding: 1rem;
+    border-radius: 0.25rem;
+}
+/* NOUVEAUX STYLES POUR L'OVERLAY DE CHARGEMENT */
+#log-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: rgba(248, 249, 250, 0.85); /* Fond semi-transparent */
+    z-index: 10; /* Pour s'assurer qu'il est au-dessus du conteneur de log */
+
+    /* Centrage du spinner et du texte */
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    
+    /* Par défaut, il est masqué par la classe .d-none de Bootstrap */
+}
