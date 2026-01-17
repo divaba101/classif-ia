@@ -1,50 +1,91 @@
 import os
 import sys
 import logging
+import signal
+import atexit
 
 # --- Configuration du chemin Python ---
 # Ajoute la racine du projet au PYTHONPATH.
-# Cela garantit que les imports (ex: from src.core...) fonctionnent de manière fiable,
-# que le script soit lancé avec 'python3 src/main.py' ou 'python3 -m src.main'.
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, project_root)
 
 # --- Imports des modules du projet ---
-# Ces imports supposent que les fichiers `logger_config.py` et `file_watcher.py`
-# seront créés conformément à l'architecture.
 from src.utils import logger_config
 from src.core import file_watcher
 
+# --- État global pour la gestion des signaux ---
+_watcher_instance = None
+_shutdown_initiated = False
+
+def _signal_handler(signum, frame):
+    """Gère les signaux de fermeture propre (SIGTERM, SIGINT)."""
+    global _shutdown_initiated
+    if _shutdown_initiated:
+        return  # Évite les traitements multiples
+    
+    _shutdown_initiated = True
+    log = logging.getLogger(__name__)
+    log.warning(f"Signal {signum} reçu. Fermeture propre du service...")
+    sys.exit(0)
+
+def _cleanup():
+    """Nettoyage à la fermeture du processus."""
+    log = logging.getLogger(__name__)
+    if _watcher_instance:
+        try:
+            file_watcher.stop_watching()
+            log.info("Ressources du watcher libérées proprement.")
+        except Exception as e:
+            log.error(f"Erreur lors du nettoyage: {e}")
+
 def main():
     """
-    Fonction principale du moteur de classification.
-    Initialise les logs et démarre la surveillance des fichiers.
+    Fonction principale du moteur de classification (production-ready).
+    - Gestion des signaux de fermeture propre
+    - Gestion des exceptions robustes
+    - Retry logic au démarrage
     """
-    # 1. Configuration du logging
-    # C'est la première chose à faire pour capturer tous les messages.
-    logger_config.setup_logging()
+    global _watcher_instance
     
-    # Récupère le logger configuré pour ce module
+    # 1. Configuration du logging
+    logger_config.setup_logging()
     log = logging.getLogger(__name__)
 
-    log.info("=============================================")
-    log.info("== Démarrage du Moteur de Classification IA ==")
-    log.info("=============================================")
+    # 2. Configuration des signaux et nettoyage
+    signal.signal(signal.SIGTERM, _signal_handler)
+    signal.signal(signal.SIGINT, _signal_handler)
+    atexit.register(_cleanup)
 
-    try:
-        # 2. Démarrage de la surveillance
-        # Cette fonction est bloquante et maintiendra le processus en vie.
-        file_watcher.start_watching()
-        log.info("Le service de surveillance a été arrêté proprement.")
+    log.info("=" * 50)
+    log.info("Démarrage du Moteur de Classification IA")
+    log.info("=" * 50)
 
-    except Exception as e:
-        # Capture toute erreur critique qui pourrait survenir au démarrage ou à l'exécution
-        # et qui n'aurait pas été gérée par les modules internes.
-        log.critical(f"Une erreur fatale a provoqué l'arrêt du moteur: {e}", exc_info=True)
-        sys.exit(1) # Termine le processus avec un code d'erreur
+    # 3. Retry logic : réessayer 3 fois au démarrage
+    max_retries = 3
+    retry_count = 0
+    startup_delay = 1  # secondes
+
+    while retry_count < max_retries:
+        try:
+            log.info(f"Tentative de démarrage {retry_count + 1}/{max_retries}...")
+            _watcher_instance = file_watcher.start_watching()
+            log.info("Service de surveillance arrêté proprement.")
+            break
+
+        except KeyboardInterrupt:
+            log.info("Arrêt demandé par l'utilisateur.")
+            break
+        except Exception as e:
+            retry_count += 1
+            if retry_count < max_retries:
+                log.warning(f"Erreur au démarrage: {e}. Nouvelle tentative dans {startup_delay}s...")
+                import time
+                time.sleep(startup_delay)
+                startup_delay = min(startup_delay * 2, 10)  # Backoff exponentiel max 10s
+            else:
+                log.critical(f"Impossible de démarrer après {max_retries} tentatives. Erreur: {e}", exc_info=True)
+                sys.exit(1)
 
 if __name__ == "__main__":
-    # Ce bloc est exécuté lorsque le script est appelé directement.
-    # C'est le point d'entrée pour le processus lancé par 'app.py'.
     main()
 

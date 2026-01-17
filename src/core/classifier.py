@@ -3,120 +3,143 @@ import os
 import shutil
 import threading
 import time
+import json
 
-# --- Third-party library imports ---
+# NOUVEL IMPORT !
+import requests
+
+# On garde Pillow pour les images, mais on retire transformers et fitz (qui est maintenant dans text_extractor)
 from PIL import Image
-from transformers import pipeline
 
-# --- Project module imports ---
+# Imports du projet
 from src import config
 from src.utils import metadata_manager
-# NOUVEL IMPORT !
 from src.features import text_extractor
 
-# --- Module-level state for AI Models ---
-MODELS = {}
-MODELS_LOCK = threading.Lock()
+# --- État du module ---
+# Nous n'avons PLUS BESOIN de charger les modèles lourds ici ! Le code devient plus léger.
+# On garde juste un cache pour la configuration.
+APP_CONFIG = {}
+CONFIG_LOCK = threading.Lock()
 
-# LISTE MISE À JOUR POUR INCLURE LES FORMATS HÉRITÉS
 SUPPORTED_TEXT_EXTENSIONS = ['.pdf', '.txt', '.docx', '.xlsx', '.doc', '.xls']
 SUPPORTED_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.bmp', '.gif']
 
 
-# La fonction _initialize_models reste la même, pas besoin de la copier à nouveau.
-def _initialize_models():
+def _load_config():
+    """Charge la configuration une seule fois et la garde en cache."""
+    with CONFIG_LOCK:
+        if not APP_CONFIG:
+            logging.info("Chargement de la configuration pour le classifieur...")
+            APP_CONFIG.update(config.load_config())
+    return APP_CONFIG
+
+
+# --- NOUVELLE FONCTION DE CLASSIFICATION VIA OLLAMA ---
+def _get_classification_from_ollama(content: str, categories: list) -> str:
     """
-    Lazy and thread-safe initialization of the AI models.
-    Models are loaded only on the first call to this function.
+    Envoie le contenu textuel à l'API d'Ollama avec un prompt spécifique
+    et retourne la catégorie choisie.
     """
     log = logging.getLogger(__name__)
-    with MODELS_LOCK:
-        if MODELS:
-            return
-        log.warning("Models not found in memory. Initializing AI models... This may take a moment.")
-        try:
-            app_config = config.load_config()
-            categories = app_config['categories']
-            log.info("Loading text classification model (BART)...")
-            MODELS['text_classifier'] = pipeline("zero-shot-classification", model="facebook/bart-large-mnli")
-            log.info("Text model loaded successfully.")
-            log.info("Loading image classification model (CLIP)...")
-            MODELS['image_classifier'] = pipeline("zero-shot-image-classification", model="openai/clip-vit-large-patch14")
-            log.info("Image model loaded successfully.")
-            MODELS['categories'] = categories
-            log.warning("All AI models have been successfully initialized.")
-        except Exception as e:
-            log.critical(f"Failed to initialize AI models. Error: {e}", exc_info=True)
-            MODELS.clear()
-            raise
+    
+    # URL de l'API Ollama (par défaut)
+    ollama_url = "http://localhost:11434/api/generate"
+    
+    # Le modèle Ollama à utiliser. Assurez-vous qu'il est installé (`ollama pull mistral`)
+    model_name = "gemma:2b" 
 
-# La fonction _extract_text_from_pdf est maintenant dans text_extractor et peut être supprimée d'ici.
+    # C'est la partie la plus importante : le "Prompt Engineering"
+    # On guide l'IA très précisément sur ce qu'on attend d'elle.
+    prompt = f"""
+    Vous êtes un expert en organisation de documents. Votre seule tâche est de classifier le texte suivant dans l'UNE des catégories ci-dessous.
+    Ne répondez RIEN d'autre que le nom exact de la catégorie.
+
+    Catégories possibles: {', '.join(categories)}
+
+    Texte à classifier:
+    ---
+    {content[:8000]} 
+    ---
+
+    Catégorie choisie:
+    """
+
+    payload = {
+        "model": model_name,
+        "prompt": prompt,
+        "stream": False # On veut la réponse complète, pas un flux
+    }
+
+    try:
+        log.info(f"Envoi du contenu au modèle '{model_name}' via Ollama...")
+        response = requests.post(ollama_url, json=payload, timeout=120) # Timeout de 2 minutes
+        response.raise_for_status() # Lève une exception si la réponse est une erreur (4xx ou 5xx)
+
+        # La réponse d'Ollama est une chaîne JSON, nous devons l'analyser
+        response_data = response.json()
+        
+        # On nettoie la réponse pour obtenir uniquement le nom de la catégorie
+        predicted_category = response_data.get("response", "").strip()
+        
+        # Sécurité : on vérifie si la réponse de l'IA est bien l'une de nos catégories
+        if predicted_category in categories:
+            log.info(f"Ollama a prédit la catégorie : '{predicted_category}'")
+            return predicted_category
+        else:
+            log.warning(f"Ollama a répondu '{predicted_category}', ce qui n'est pas une catégorie valide. On utilise 'autre'.")
+            return None # On retournera None pour que le code principal choisisse "autre"
+
+    except requests.exceptions.RequestException as e:
+        log.error(f"Erreur de connexion à l'API d'Ollama: {e}")
+        return None
+    except Exception as e:
+        log.error(f"Erreur inattendue lors de la communication avec Ollama: {e}")
+        return None
+
 
 def classify_and_move_file(file_path: str):
     """
-    Main function to process a single file: classify, move, and log the result.
+    Fonction principale (révisée) pour traiter un fichier via Ollama.
     """
     log = logging.getLogger(__name__)
     
     predicted_category, final_category, destination_path, status, details = "N/A", "N/A", "", "FAILURE", ""
-    confidence_score = 0.0
+    # Le score de confiance n'est plus pertinent avec cette méthode, mais on le garde pour la structure.
+    confidence_score = 1.0 
 
     try:
         time.sleep(1)
         if not os.path.exists(file_path):
-            log.warning(f"File '{file_path}' disappeared after delay. Skipping.")
+            log.warning(f"File '{file_path}' disappeared. Skipping.")
             return
             
-        _initialize_models()
-        app_config = config.load_config()
+        app_config = _load_config()
         
         filename = os.path.basename(file_path)
         _, ext = os.path.splitext(filename.lower())
         
-        content_to_classify = None
-        is_image = False
+        content_to_classify = ""
         
-        # --- LOGIQUE D'EXTRACTION SIMPLIFIÉE ---
         if ext in SUPPORTED_TEXT_EXTENSIONS:
             content_to_classify = text_extractor.extract_text(file_path)
+        # Note : Pour l'instant, on ignore les images car Mistral est un modèle texte.
+        # Pour les images, il faudrait utiliser un modèle multi-modal comme 'llava' dans Ollama.
         elif ext in SUPPORTED_IMAGE_EXTENSIONS:
-            is_image = True
-            content_to_classify = Image.open(file_path)
-        # --- FIN DE LA LOGIQUE SIMPLIFIÉE ---
+            log.info(f"Le traitement des images via Ollama n'est pas encore implémenté. Fichier '{filename}' classé comme 'autre'.")
+            details = "Image classification with Ollama not implemented."
 
         if content_to_classify:
-            log.info(f"Sending '{filename}' to the AI model for classification...")
-            classifier = MODELS['image_classifier'] if is_image else MODELS['text_classifier']
-            result = classifier(content_to_classify, candidate_labels=MODELS['categories'])
-            
-            if is_image:
-                predicted_category = result[0]['label']
-                confidence_score = result[0]['score']
-            else:
-                predicted_category = result['labels'][0]
-                confidence_score = result['scores'][0]
-
-            log.info(f"AI prediction for '{filename}': Category='{predicted_category}', Confidence={confidence_score:.2%}")
-        else:
-            # Message de log amélioré
-            if ext in SUPPORTED_TEXT_EXTENSIONS or ext in SUPPORTED_IMAGE_EXTENSIONS:
-                log.warning(f"Could not extract any content from '{filename}'. It might be empty, corrupted, or an image-only PDF without OCR.")
-                details = "Content extraction failed or returned empty."
-            else:
-                log.warning(f"File type '{ext}' is not supported for classification.")
-                details = f"Unsupported file type: {ext}"
-
-        confidence_threshold = app_config['confidence_threshold']
+            # --- APPEL À LA NOUVELLE LOGIQUE OLLAMA ---
+            predicted_category = _get_classification_from_ollama(content_to_classify, app_config['categories'])
+        
         other_category_name = app_config['other_category_name']
         
-        if confidence_score >= confidence_threshold and content_to_classify:
-            final_category = predicted_category
-        else:
-            final_category = other_category_name
-            if content_to_classify:
-                details = f"Confidence ({confidence_score:.2%}) was below threshold ({confidence_threshold:.2%})."
-            log.info(f"Final category for '{filename}' set to '{final_category}' based on business rules.")
-
+        # Si Ollama a réussi, on utilise sa prédiction, sinon on met "autre".
+        final_category = predicted_category if predicted_category else other_category_name
+        log.info(f"Catégorie finale pour '{filename}': '{final_category}'.")
+        
+        # Le reste de la logique de déplacement de fichier est la même
         target_directory = app_config['target_directory']
         destination_dir = os.path.join(target_directory, final_category)
         os.makedirs(destination_dir, exist_ok=True)
@@ -128,19 +151,17 @@ def classify_and_move_file(file_path: str):
             destination_path = os.path.join(destination_dir, f"{name}_{counter}{extension}")
             counter += 1
         
-        log.info(f"Moving '{file_path}' to '{destination_path}'")
+        log.info(f"Déplacement de '{file_path}' vers '{destination_path}'")
         shutil.copy2(file_path, destination_path)
         os.unlink(file_path)
         
         status, details = "SUCCESS", ""
-        log.info(f"Successfully classified and moved '{filename}'.")
+        log.info(f"Classification et déplacement de '{filename}' réussis.")
 
-    except FileNotFoundError:
-        status, details = "SKIPPED", "File was moved or deleted by another process."
-        log.warning(f"Could not process '{file_path}': {details}")
     except Exception as e:
         status, details = "FAILURE", str(e)
-        log.error(f"An unexpected error occurred while processing '{file_path}': {e}", exc_info=True)
+        log.error(f"Une erreur inattendue est survenue lors du traitement de '{file_path}': {e}", exc_info=True)
+
     finally:
         if status != "SKIPPED":
              metadata_manager.log_classification(
@@ -148,4 +169,3 @@ def classify_and_move_file(file_path: str):
                 predicted_category=predicted_category, confidence_score=confidence_score,
                 final_category=final_category, status=status, details=details
             )
-

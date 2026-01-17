@@ -162,8 +162,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     socket.on('new_log_line', (data) => {
         appendLog(data.log);
-        // On écoute le message qui confirme la fin du chargement des modèles
-        if (data.log.includes("All AI models have been successfully initialized")) {
+        // On écoute le nouveau message "SERVICE IS READY" au lieu de l'ancien.
+        if (data.log.includes("SERVICE IS READY")) {
             logOverlay.classList.add('d-none'); // On masque l'overlay
             fetchServiceStatus(); // On met à jour le statut final vers "Démarré"
         }

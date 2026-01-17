@@ -9,6 +9,8 @@ torch
 transformers
 # sentencepiece est une dépendance de certains tokenizers de transformers
 sentencepiece
+# requette htpp simple
+requests
 
 # File System Monitoring
 watchdog
