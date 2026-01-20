@@ -50,47 +50,78 @@ def _get_classification_from_ollama(content: str, categories: list) -> str:
     # Le modèle Ollama à utiliser. Assurez-vous qu'il est installé (`ollama pull mistral`)
     model_name = "gemma:2b" 
 
+    categories_str = ', '.join(categories)
+
     # C'est la partie la plus importante : le "Prompt Engineering"
     # On guide l'IA très précisément sur ce qu'on attend d'elle.
     prompt = f"""
-    Vous êtes un expert en organisation de documents. Votre seule tâche est de classifier le texte suivant dans l'UNE des catégories ci-dessous.
-    Ne répondez RIEN d'autre que le nom exact de la catégorie.
+    Tu es un automate de classification. Ta SEULE tâche est de classer le texte ci-dessous dans l'une des catégories suivantes :
+    [{categories_str}]
 
-    Catégories possibles: {', '.join(categories)}
+    RÈGLES IMPÉRATIVES :
+    1. Réponds UNIQUEMENT par le nom exact d'une catégorie de la liste fournie.
+    2. NE FAIS PAS de résumé. NE DONNE PAS d'explication.
+    3. Ne commence pas ta réponse par "Catégorie :". Affiche juste le mot.
+    4. Si aucune catégorie ne correspond parfaitement, choisis la plus proche ou "autre".
 
-    Texte à classifier:
+    Texte à classifier :
     ---
-    {content[:8000]} 
+    {content[:6000]} 
     ---
 
-    Catégorie choisie:
+    Catégorie :
     """
 
     payload = {
         "model": model_name,
         "prompt": prompt,
-        "stream": False # On veut la réponse complète, pas un flux
+        "stream": False, # On veut la réponse complète, pas un flux
+        "options": {
+            "temperature": 0.0 # On veut une réponse déterministe et factuelle
+        }
     }
 
     try:
-        log.info(f"Envoi du contenu au modèle '{model_name}' via Ollama...")
-        response = requests.post(ollama_url, json=payload, timeout=120) # Timeout de 2 minutes
+        log.info(f"Envoi du contenu au modèle '{model_name}' via Ollama (Timeout 300s)...")
+        # Augmentation du timeout à 300s (5min) pour gérer le chargement initial du modèle
+        response = requests.post(ollama_url, json=payload, timeout=300) 
         response.raise_for_status() # Lève une exception si la réponse est une erreur (4xx ou 5xx)
 
         # La réponse d'Ollama est une chaîne JSON, nous devons l'analyser
         response_data = response.json()
         
         # On nettoie la réponse pour obtenir uniquement le nom de la catégorie
-        predicted_category = response_data.get("response", "").strip()
+        predicted_raw = response_data.get("response", "").strip()
         
-        # Sécurité : on vérifie si la réponse de l'IA est bien l'une de nos catégories
-        if predicted_category in categories:
-            log.info(f"Ollama a prédit la catégorie : '{predicted_category}'")
-            return predicted_category
-        else:
-            log.warning(f"Ollama a répondu '{predicted_category}', ce qui n'est pas une catégorie valide. On utilise 'autre'.")
-            return None # On retournera None pour que le code principal choisisse "autre"
+        # Nettoyage agressif : on retire la ponctuation, les sauts de ligne et les préfixes courants
+        predicted_clean = predicted_raw.replace("Catégorie :", "").replace("Catégorie:", "").strip()
+        predicted_clean = predicted_clean.strip(" .\"'\n")
+        
+        # 1. Correspondance exacte
+        if predicted_clean in categories:
+            log.info(f"Ollama a prédit la catégorie : '{predicted_clean}'")
+            return predicted_clean
 
+        # 2. Correspondance "bavarde" (Fuzzy match)
+        # Si le modèle a répondu une phrase, on cherche si une catégorie valide est dedans.
+        for cat in categories:
+            # On cherche le mot catégorie (case insensitive)
+            if cat.lower() == predicted_clean.lower():
+                 log.info(f"Ollama a prédit (avec casse différente) : '{cat}'")
+                 return cat
+            
+            # Si la catégorie est dans la phrase (ex: "Je classe ceci dans Finance.")
+            # On ajoute des espaces pour éviter les faux positifs partiels (ex: "art" dans "partie")
+            if f" {cat.lower()} " in f" {predicted_clean.lower()} ":
+                log.warning(f"Réponse bavarde d'Ollama ('{predicted_raw}'). Catégorie extraite : '{cat}'")
+                return cat
+
+        log.warning(f"Ollama a répondu '{predicted_raw}', ce qui ne correspond à aucune catégorie valide ({categories_str}). On utilise 'autre'.")
+        return None # On retournera None pour que le code principal choisisse "autre"
+
+    except requests.exceptions.Timeout:
+        log.error("Timeout : Ollama a mis trop de temps à répondre (plus de 300s). Le modèle est peut-être en cours de chargement.")
+        return None
     except requests.exceptions.RequestException as e:
         log.error(f"Erreur de connexion à l'API d'Ollama: {e}")
         return None

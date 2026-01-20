@@ -10,6 +10,7 @@
         "CV",
         "présentation",
         "spécifications",
+        "religion",
         "autre"
     ],
     "confidence_threshold": 0.7,
