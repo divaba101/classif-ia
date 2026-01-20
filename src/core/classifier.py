@@ -108,6 +108,9 @@ def classify_and_move_file(file_path: str):
     predicted_category, final_category, destination_path, status, details = "N/A", "N/A", "", "FAILURE", ""
     # Le score de confiance n'est plus pertinent avec cette méthode, mais on le garde pour la structure.
     confidence_score = 1.0 
+    
+    # Correction: On définit filename dès le début pour éviter les erreurs "cannot access free variable"
+    filename = os.path.basename(file_path)
 
     try:
         time.sleep(1)
@@ -131,7 +134,6 @@ def classify_and_move_file(file_path: str):
             log.warning(f"Fichier '{filename}' ignoré (taille {file_size_mb:.2f}MB > {max_size_mb}MB).")
             return
         
-        filename = os.path.basename(file_path)
         _, ext = os.path.splitext(filename.lower())
         
         content_to_classify = ""

@@ -1,4 +1,4 @@
-.import json
+import json
 import logging
 import os
 import psutil
@@ -344,6 +344,7 @@ def handle_connect():
 
 if __name__ == '__main__':
     logging.info("Démarrage du serveur Flask sur http://0.0.0.0:5500")
+    logging.info(f"🔐 Authentification requise : User='{AUTH_USER}', Password='{AUTH_PASS}'")
     # Utilise socketio.run pour démarrer le serveur, ce qui est correct pour Flask-SocketIO
     # allow_unsafe_werkzeug=True est nécessaire pour les versions récentes avec le mode 'threading'
     socketio.run(app, host='0.0.0.0', port=5500, debug=False, allow_unsafe_werkzeug=True)

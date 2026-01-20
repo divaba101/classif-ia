@@ -76,8 +76,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = await fetchApi('/api/service/status');
         if (data) {
             updateServiceStatusUI(data.status, data.pid);
-            // Si le service est arrêté, on s'assure que l'overlay est caché
-            if (data.status === 'stopped') {
+            // Si le service est arrêté OU déjà démarré, on s'assure que l'overlay est caché
+            // Cela corrige le bug où le spinner reste bloqué si le message de log est manqué
+            if (data.status === 'stopped' || data.status === 'running') {
                 logOverlay.classList.add('d-none');
             }
         }

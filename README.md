@@ -43,6 +43,11 @@ Assurez-vous d'avoir Python 3.11 ou une version plus récente installée.
     python3 -m venv .venv
     source .venv/bin/activate
 
+    # Si erreur "Operation not permitted" (disque externe exFAT/NTFS) :
+    # Créez l'environnement sur votre disque principal (ex: dossier home)
+    python3 -m venv ~/classif-ia-venv
+    source ~/classif-ia-venv/bin/activate
+
     # Pour Windows
     python -m venv .venv
     .\.venv\Scripts\activate
