@@ -4,6 +4,7 @@ import shutil
 import threading
 import time
 import json
+import mimetypes
 
 # NOUVEL IMPORT !
 import requests
@@ -115,12 +116,30 @@ def classify_and_move_file(file_path: str):
             return
             
         app_config = _load_config()
+
+        # P3.2: Configuration avancée (Exclusions & Taille)
+        # Vérification des extensions exclues
+        excluded_exts = app_config.get('excluded_extensions', ['.tmp', '.crdownload', '.part', '.lock'])
+        if any(filename.lower().endswith(ext) for ext in excluded_exts):
+            log.info(f"Fichier '{filename}' ignoré (extension exclue).")
+            return
+
+        # Vérification de la taille du fichier
+        max_size_mb = app_config.get('max_file_size_mb', 100)
+        file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
+        if file_size_mb > max_size_mb:
+            log.warning(f"Fichier '{filename}' ignoré (taille {file_size_mb:.2f}MB > {max_size_mb}MB).")
+            return
         
         filename = os.path.basename(file_path)
         _, ext = os.path.splitext(filename.lower())
         
         content_to_classify = ""
         
+        # P2.1: Validation MIME type basique
+        mime_type, _ = mimetypes.guess_type(file_path)
+        log.debug(f"Type MIME détecté pour '{filename}': {mime_type}")
+
         if ext in SUPPORTED_TEXT_EXTENSIONS:
             content_to_classify = text_extractor.extract_text(file_path)
         # Note : Pour l'instant, on ignore les images car Mistral est un modèle texte.
@@ -151,16 +170,35 @@ def classify_and_move_file(file_path: str):
             destination_path = os.path.join(destination_dir, f"{name}_{counter}{extension}")
             counter += 1
         
-        log.info(f"Déplacement de '{file_path}' vers '{destination_path}'")
-        shutil.copy2(file_path, destination_path)
-        os.unlink(file_path)
+        # P3.2: Mode Dry-Run (Simulation)
+        dry_run = app_config.get('dry_run', False)
         
-        status, details = "SUCCESS", ""
-        log.info(f"Classification et déplacement de '{filename}' réussis.")
-
+        if not dry_run:
+            log.info(f"Déplacement de '{file_path}' vers '{destination_path}'")
+            shutil.copy2(file_path, destination_path)
+            os.unlink(file_path)
+            status, details = "SUCCESS", ""
+            log.info(f"Classification et déplacement de '{filename}' réussis.")
+        else:
+            log.info(f"[DRY-RUN] Simulation: Déplacement de '{file_path}' vers '{destination_path}'")
+            status, details = "SKIPPED", "Dry-Run Mode"
+            # On ne supprime pas le fichier source en mode dry-run
+            
     except Exception as e:
         status, details = "FAILURE", str(e)
         log.error(f"Une erreur inattendue est survenue lors du traitement de '{file_path}': {e}", exc_info=True)
+        
+        # P2.1: Gestion des erreurs et Quarantaine
+        # Si le traitement échoue, on déplace le fichier dans un dossier 'quarantine' pour ne pas bloquer le flux
+        try:
+            quarantine_dir = os.path.join(app_config.get('target_directory', '.'), 'quarantine')
+            os.makedirs(quarantine_dir, exist_ok=True)
+            quarantine_path = os.path.join(quarantine_dir, filename)
+            shutil.move(file_path, quarantine_path)
+            details += f" -> Moved to quarantine: {quarantine_path}"
+            log.warning(f"Fichier '{filename}' déplacé en quarantaine suite à l'erreur.")
+        except Exception as qe:
+            log.error(f"CRITIQUE: Impossible de déplacer le fichier en quarantaine: {qe}")
 
     finally:
         if status != "SKIPPED":

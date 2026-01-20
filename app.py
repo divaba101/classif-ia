@@ -4,10 +4,14 @@ import os
 import psutil
 import subprocess
 import time
+from functools import wraps
 from threading import Lock
 
 from flask import Flask, jsonify, render_template, request
+from flask_cors import CORS
 from flask_socketio import SocketIO
+from flasgger import Swagger
+from dotenv import load_dotenv
 
 # --- Configuration de base ---
 # Configuration du logging pour le serveur Flask lui-même
@@ -15,8 +19,16 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - [F
 
 # Initialisation de l'application Flask et de Socket.IO
 app = Flask(__name__)
+
+# P2.3: Chargement des variables d'environnement et Sécurité
+load_dotenv()
+CORS(app) # Active CORS
+
+# P3.3: Documentation API avec Swagger
+swagger = Swagger(app)
+
 # Clé secrète pour les sessions, nécessaire pour Socket.IO
-app.config['SECRET_KEY'] = 'secret_key_for_classif_ia'
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'secret_key_for_classif_ia_default')
 # asyn_mode='threading' est robuste pour les tâches de fond comme la lecture de logs
 socketio = SocketIO(app, async_mode='threading')
 
@@ -29,6 +41,24 @@ CORE_SERVICE_MODULE = 'src.main'
 # Verrou pour s'assurer que le thread de surveillance des logs n'est démarré qu'une seule fois
 thread = None
 thread_lock = Lock()
+
+# --- P2.3: Authentification ---
+
+AUTH_USER = os.getenv('APP_USER', 'admin')
+AUTH_PASS = os.getenv('APP_PASS', 'admin')
+
+def check_auth(username, password):
+    """Vérifie si le nom d'utilisateur et le mot de passe sont corrects."""
+    return username == AUTH_USER and password == AUTH_PASS
+
+def login_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        auth = request.authorization
+        if not auth or not check_auth(auth.username, auth.password):
+            return jsonify({"error": "Authentification requise"}), 401, {'WWW-Authenticate': 'Basic realm="Login Required"'}
+        return f(*args, **kwargs)
+    return decorated
 
 # --- Fonctions utilitaires pour le service ---
 
@@ -87,13 +117,27 @@ def log_watcher_thread():
 # --- Routes de l'application web et de l'API ---
 
 @app.route('/')
+@login_required
 def index():
     """Sert la page principale de l'interface utilisateur."""
     return render_template('index.html')
 
 @app.route('/api/config', methods=['GET'])
+@login_required
 def get_config():
-    """API: Retourne la configuration actuelle depuis config.json."""
+    """
+    Retourne la configuration actuelle depuis config.json.
+    ---
+    tags:
+      - Configuration
+    responses:
+      200:
+        description: Configuration JSON actuelle
+      404:
+        description: Fichier de configuration non trouvé
+      500:
+        description: Erreur de format JSON
+    """
     try:
         with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
             config_data = json.load(f)
@@ -104,8 +148,27 @@ def get_config():
         return jsonify({"error": "Erreur de format dans le fichier de configuration."}), 500
 
 @app.route('/api/config', methods=['POST'])
+@login_required
 def save_config():
-    """API: Sauvegarde la nouvelle configuration dans config.json."""
+    """
+    Sauvegarde la nouvelle configuration dans config.json.
+    ---
+    tags:
+      - Configuration
+    parameters:
+      - name: body
+        in: body
+        required: true
+        schema:
+          type: object
+    responses:
+      200:
+        description: Configuration sauvegardée
+      400:
+        description: Données manquantes
+      500:
+        description: Erreur serveur
+    """
     new_config = request.json
     if not new_config:
         return jsonify({"error": "Aucune donnée de configuration reçue."}), 400
@@ -119,16 +182,38 @@ def save_config():
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/service/status', methods=['GET'])
+@login_required
 def service_status():
-    """API: Vérifie et retourne le statut du moteur (running/stopped)."""
+    """
+    Vérifie et retourne le statut du moteur (running/stopped).
+    ---
+    tags:
+      - Service
+    responses:
+      200:
+        description: Statut du service et PID
+    """
     if is_service_running():
         return jsonify({"status": "running", "pid": get_pid_from_file()})
     else:
         return jsonify({"status": "stopped", "pid": None})
 
 @app.route('/api/service/start', methods=['POST'])
+@login_required
 def start_service():
-    """API: Démarre le moteur de classification en tant que processus séparé."""
+    """
+    Démarre le moteur de classification en tant que processus séparé.
+    ---
+    tags:
+      - Service
+    responses:
+      200:
+        description: Service démarré
+      409:
+        description: Service déjà en cours d'exécution
+      500:
+        description: Erreur au démarrage
+    """
     if is_service_running():
         return jsonify({"error": "Le service est déjà en cours d'exécution."}), 409
 
@@ -148,8 +233,21 @@ def start_service():
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/service/stop', methods=['POST'])
+@login_required
 def stop_service():
-    """API: Arrête le moteur de classification et tous ses processus enfants."""
+    """
+    Arrête le moteur de classification et tous ses processus enfants.
+    ---
+    tags:
+      - Service
+    responses:
+      200:
+        description: Service arrêté
+      404:
+        description: Service non trouvé ou déjà arrêté
+      500:
+        description: Erreur à l'arrêt
+    """
     pid = get_pid_from_file()
     if not pid or not is_service_running():
         return jsonify({"error": "Le service n'est pas en cours d'exécution."}), 404
@@ -182,8 +280,21 @@ def stop_service():
     return jsonify({"status": "stopped"})
 
 @app.route('/api/browse_classified', methods=['GET'])
+@login_required
 def browse_classified():
-    """API: Parcourt le dossier cible et retourne son arborescence en JSON."""
+    """
+    Parcourt le dossier cible et retourne son arborescence en JSON.
+    ---
+    tags:
+      - Files
+    responses:
+      200:
+        description: Arborescence des fichiers classés
+      404:
+        description: Dossier cible invalide
+      500:
+        description: Erreur de configuration
+    """
     try:
         with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
             target_dir = json.load(f).get("target_directory")
@@ -236,4 +347,3 @@ if __name__ == '__main__':
     # Utilise socketio.run pour démarrer le serveur, ce qui est correct pour Flask-SocketIO
     # allow_unsafe_werkzeug=True est nécessaire pour les versions récentes avec le mode 'threading'
     socketio.run(app, host='0.0.0.0', port=5500, debug=False, allow_unsafe_werkzeug=True)
-

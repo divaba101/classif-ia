@@ -47,3 +47,10 @@ pandas
 # memory_profiler pour profiler l'utilisation mémoire
 memory_profiler>=0.61.0
 # Optionnellement: line_profiler pour profiler ligne par ligne
+
+# Security & Config (P2.3)
+flask-cors
+python-dotenv
+
+# API Documentation (P3.3)
+flasgger

@@ -13,10 +13,17 @@
     
     <!-- Favicon (Emoji) -->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+
+    <!-- Chart.js pour les statistiques (P2.2) -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
     <div class="container mt-4">
-        <header class="text-center mb-4">
+        <header class="text-center mb-4 position-relative">
+            <div class="position-absolute top-0 end-0 mt-2">
+                <a href="/apidocs" target="_blank" class="btn btn-sm btn-outline-info me-2" title="Documentation API (Swagger)">📚 API</a>
+                <button id="theme-toggle" class="btn btn-sm btn-outline-secondary" title="Basculer Mode Sombre">🌙</button>
+            </div>
             <h1 class="display-5">🧠 Classif-IA</h1>
             <p class="lead">Panneau de contrôle pour le moteur de classification automatique de documents.</p>
         </header>
@@ -41,6 +48,15 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- Carte des statistiques (P2.2) -->
+                <div class="card shadow-sm mb-4">
+                    <h5 class="card-header">Statistiques de Classification</h5>
+                    <div class="card-body">
+                        <canvas id="statsChart" style="max-height: 250px;"></canvas>
+                    </div>
+                </div>
+
                 <!-- Carte du journal d'activité -->
                 <div class="card shadow-sm">
                     <h5 class="card-header">Journal d'Activité (Temps Réel)</h5>
@@ -89,6 +105,19 @@
                                 <label for="other_category_name" class="form-label">Nom de la Catégorie "Autre"</label>
                                 <input type="text" class="form-control" id="other_category_name" required>
                             </div>
+                            <!-- P3.2: Configuration Avancée -->
+                            <div class="mb-3">
+                                <label for="max_file_size_mb" class="form-label">Taille Max Fichier (Mo)</label>
+                                <input type="number" class="form-control" id="max_file_size_mb" value="100">
+                            </div>
+                            <div class="mb-3">
+                                <label for="excluded_extensions" class="form-label">Extensions Exclues (csv)</label>
+                                <input type="text" class="form-control" id="excluded_extensions" placeholder=".tmp, .lock">
+                            </div>
+                            <div class="mb-3 form-check">
+                                <input type="checkbox" class="form-check-input" id="dry_run">
+                                <label class="form-check-label" for="dry_run">Mode Simulation (Dry-Run)</label>
+                            </div>
                             <button type="submit" class="btn btn-primary w-100">Sauvegarder</button>
                         </form>
                         <div id="config-message" class="mt-3"></div>
@@ -106,6 +135,17 @@
                     </div>
                 </div>
             </div>
+        </div>
+    </div>
+
+    <!-- Toast Container pour les notifications (P3.1) -->
+    <div class="toast-container position-fixed bottom-0 end-0 p-3">
+        <div id="notificationToast" class="toast" role="alert" aria-live="assertive" aria-atomic="true">
+            <div class="toast-header">
+                <strong class="me-auto">Classif-IA</strong>
+                <button type="button" class="btn-close" data-bs-dismiss="toast" aria-label="Close"></button>
+            </div>
+            <div class="toast-body" id="toastMessage"></div>
         </div>
     </div>
 
