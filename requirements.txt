@@ -9,8 +9,18 @@ torch
 transformers
 # sentencepiece est une dépendance de certains tokenizers de transformers
 sentencepiece
+# huggingface_hub pour le cache des modèles (P1.1)
+huggingface_hub
 # requette htpp simple
 requests
+
+# Async Queue System (P1.2)
+# Celery pour tasks asynchrones
+celery[redis]>=5.3.0
+# Redis comme broker et backend
+redis>=4.5.0
+# Kombu pour les queues et exchanges
+kombu>=5.3.0
 
 # File System Monitoring
 watchdog
@@ -32,3 +42,8 @@ psutil
 # Data Handling
 # pandas est utilisé pour écrire de manière structurée dans le fichier de log CSV
 pandas
+
+# Memory & Performance Monitoring (P1.3)
+# memory_profiler pour profiler l'utilisation mémoire
+memory_profiler>=0.61.0
+# Optionnellement: line_profiler pour profiler ligne par ligne
