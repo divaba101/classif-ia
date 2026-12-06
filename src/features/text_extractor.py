@@ -21,7 +21,7 @@ def _from_pdf(file_path: str) -> str:
             return "".join(page.get_text() for page in doc)
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to extract text from PDF '{file_path}': {e}")
-        return ""
+        raise RuntimeError(f"Text extraction failed for {file_path}") from e
 
 def _from_txt(file_path: str) -> str:
     """Reads content from a plain text file."""
@@ -30,7 +30,7 @@ def _from_txt(file_path: str) -> str:
             return f.read()
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to read text from TXT '{file_path}': {e}")
-        return ""
+        raise RuntimeError(f"Text extraction failed for {file_path}") from e
 
 def _from_docx(file_path: str) -> str:
     """Extracts text from a DOCX file."""
@@ -39,7 +39,7 @@ def _from_docx(file_path: str) -> str:
         return "\n".join([para.text for para in doc.paragraphs])
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to extract text from DOCX '{file_path}': {e}")
-        return ""
+        raise RuntimeError(f"Text extraction failed for {file_path}") from e
 
 def _from_xlsx(file_path: str) -> str:
     """Extracts text from all cells in an XLSX file."""
@@ -51,10 +51,11 @@ def _from_xlsx(file_path: str) -> str:
                 for cell in row:
                     if cell.value:
                         text_parts.append(str(cell.value))
+        workbook.close()
         return "\n".join(text_parts)
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to extract text from XLSX '{file_path}': {e}")
-        return ""
+        raise RuntimeError(f"Text extraction failed for {file_path}") from e
 
 def _from_libreoffice(file_path: str) -> str:
     """
@@ -83,10 +84,10 @@ def _from_libreoffice(file_path: str) -> str:
                     return _from_pdf(converted_pdf_path)
                 else:
                     log.error(f"LibreOffice conversion failed: PDF file not found.")
-                    return ""
+                    raise RuntimeError("LibreOffice did not produce a PDF")
             except Exception as e:
                 log.error(f"An error occurred during LibreOffice conversion of '{file_path}': {e}", exc_info=True)
-                return ""
+                raise RuntimeError(f"LibreOffice conversion failed for {file_path}") from e
 
 def extract_text(file_path: str) -> str:
     """

@@ -205,3 +205,9 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Local runtime state (may contain personal data)
+/data/*.db
+/data/*.db-*
+/watcher.pid
+/classify_docs.log*

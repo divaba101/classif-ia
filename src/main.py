@@ -31,7 +31,7 @@ def _signal_handler(signum, frame):
 def _cleanup():
     """Nettoyage à la fermeture du processus."""
     log = logging.getLogger(__name__)
-    if _watcher_instance:
+    if file_watcher._OBSERVER:
         try:
             file_watcher.stop_watching()
             log.info("Ressources du watcher libérées proprement.")

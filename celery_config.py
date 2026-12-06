@@ -8,7 +8,7 @@ from kombu import Exchange, Queue
 # Déterminer le broker Redis
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
-app = Celery(__name__, broker=REDIS_URL, backend=REDIS_URL)
+app = Celery(__name__, broker=REDIS_URL, backend=REDIS_URL, include=["src.tasks"])
 
 # Configuration Celery
 app.conf.update(
