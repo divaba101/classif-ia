@@ -1,6 +1,6 @@
 {
-    "source_directory": "/media/jack/casaos-data/Downloads",
-    "target_directory": "/media/jack/casaos-data/Documents",
+    "source_directory": "/chemin/absolu/entree",
+    "target_directory": "/chemin/absolu/classement",
     "categories": [
         "facture",
         "contrat",
@@ -14,5 +14,6 @@
         "autre"
     ],
     "confidence_threshold": 0.7,
-    "other_category_name": "autre"
+    "other_category_name": "autre",
+    "dry_run": true
 }

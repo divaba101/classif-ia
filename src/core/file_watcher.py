@@ -28,14 +28,16 @@ _THREAD_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=6)
 _OBSERVER = None
 
 # --- Vérification de stabilité du fichier ---
-def _wait_for_file_stable(file_path, timeout=10, interval=0.5):
+def _wait_for_file_stable(file_path, timeout=30, interval=1):
     """Attend que la taille du fichier ne change plus (fichier stable/disponible)."""
     start = time.time()
     last_size = -1
+    stable_checks = 0
     while time.time() - start < timeout:
         try:
             size = os.path.getsize(file_path)
-            if size == last_size:
+            stable_checks = stable_checks + 1 if size == last_size else 0
+            if stable_checks >= 3:
                 return True
             last_size = size
         except OSError:
@@ -98,7 +100,12 @@ def _schedule_processing(file_path: str):
     # If we are here, the file is new and not being processed.
     # Start the actual classification in a new, non-blocking thread.
     log.info(f"Scheduling new processing thread for '{file_path}'.")
-    _THREAD_POOL.submit(_process_and_release, file_path)
+    try:
+        _THREAD_POOL.submit(_process_and_release, file_path)
+    except RuntimeError:
+        with PROCESSING_LOCK:
+            PROCESSING_FILES.discard(file_path)
+        raise
 
 
 # --- Watchdog Event Handler ---
@@ -120,6 +127,10 @@ class NewFileHandler(FileSystemEventHandler):
             self.log.info(f"Watchdog detected new file: '{event.src_path}'")
             _schedule_processing(str(event.src_path))
 
+    def on_moved(self, event):
+        if not event.is_directory:
+            _schedule_processing(str(event.dest_path))
+
 # --- Main Public Function ---
 
 def start_watching():
@@ -135,30 +146,29 @@ def start_watching():
         source_directory = app_config.get("source_directory")
     except (FileNotFoundError, KeyError):
         log.critical("'source_directory' est invalide ou manquant dans config.json. Le moteur ne peut pas démarrer.")
-        return
+        raise RuntimeError('Configuration source invalide')
 
     if not source_directory or not os.path.isdir(source_directory):
         log.critical(f"Le 'source_directory' configuré ('{source_directory}') est invalide. Le moteur ne démarrera pas.")
-        return
+        raise RuntimeError('Dossier source invalide')
 
     log.info(f"Démarrage de la surveillance du dossier source : '{source_directory}'")
 
-    log.info("--- Démarrage du scan initial des fichiers existants... ---")
-    try:
-        with os.scandir(source_directory) as it:
-            for entry in it:
-                if entry.is_file():
-                    log.info(f"Scan initial trouvé : '{entry.path}'")
-                    _schedule_processing(entry.path)
-    except OSError as e:
-        log.error(f"Erreur durant le scan initial de '{source_directory}': {e}")
-    log.info("--- Scan initial terminé. ---")
-
+    # Subscribe before scanning so arrivals during the scan are not missed.
     event_handler = NewFileHandler()
     observer = Observer()
     observer.schedule(event_handler, source_directory, recursive=False)
     observer.start()
     _OBSERVER = observer
+    try:
+        with os.scandir(source_directory) as it:
+            for entry in it:
+                if entry.is_file(follow_symlinks=False):
+                    _schedule_processing(entry.path)
+    except OSError:
+        stop_watching()
+        raise
+
     log.info("La surveillance en temps réel a commencé. En attente de nouveaux fichiers...")
 
     # --- NOUVELLE LIGNE ---
@@ -169,10 +179,9 @@ def start_watching():
     try:
         while True:
             time.sleep(1)
-    except KeyboardInterrupt:
-        log.warning("Signal d'arrêt reçu. Arrêt de l'observateur...")
-        observer.stop()
-    
+    finally:
+        stop_watching()
+
     observer.join()
     log.info("L'observateur s'est arrêté. Le service est terminé.")
 

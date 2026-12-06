@@ -45,10 +45,10 @@ def _get_classification_from_ollama(content: str, categories: list) -> str:
     log = logging.getLogger(__name__)
     
     # URL de l'API Ollama (par défaut)
-    ollama_url = "http://localhost:11434/api/generate"
+    ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434/api/generate")
     
     # Le modèle Ollama à utiliser. Assurez-vous qu'il est installé (`ollama pull mistral`)
-    model_name = "gemma:2b" 
+    model_name = os.getenv("OLLAMA_MODEL", "gemma:2b")
 
     categories_str = ', '.join(categories)
 
@@ -117,126 +117,88 @@ def _get_classification_from_ollama(content: str, categories: list) -> str:
                 return cat
 
         log.warning(f"Ollama a répondu '{predicted_raw}', ce qui ne correspond à aucune catégorie valide ({categories_str}). On utilise 'autre'.")
-        return None # On retournera None pour que le code principal choisisse "autre"
+        raise ValueError("Réponse Ollama hors catégories")
 
     except requests.exceptions.Timeout:
         log.error("Timeout : Ollama a mis trop de temps à répondre (plus de 300s). Le modèle est peut-être en cours de chargement.")
-        return None
+        raise RuntimeError("Échec de la classification Ollama")
     except requests.exceptions.RequestException as e:
         log.error(f"Erreur de connexion à l'API d'Ollama: {e}")
-        return None
+        raise RuntimeError("Échec de la classification Ollama")
     except Exception as e:
         log.error(f"Erreur inattendue lors de la communication avec Ollama: {e}")
-        return None
+        raise RuntimeError("Échec de la classification Ollama")
 
 
-def classify_and_move_file(file_path: str):
-    """
-    Fonction principale (révisée) pour traiter un fichier via Ollama.
-    """
-    log = logging.getLogger(__name__)
-    
-    predicted_category, final_category, destination_path, status, details = "N/A", "N/A", "", "FAILURE", ""
-    # Le score de confiance n'est plus pertinent avec cette méthode, mais on le garde pour la structure.
-    confidence_score = 1.0 
-    
-    # Correction: On définit filename dès le début pour éviter les erreurs "cannot access free variable"
-    filename = os.path.basename(file_path)
 
-    try:
-        time.sleep(1)
-        if not os.path.exists(file_path):
-            log.warning(f"File '{file_path}' disappeared. Skipping.")
-            return
-            
-        app_config = _load_config()
-
-        # P3.2: Configuration avancée (Exclusions & Taille)
-        # Vérification des extensions exclues
-        excluded_exts = app_config.get('excluded_extensions', ['.tmp', '.crdownload', '.part', '.lock'])
-        if any(filename.lower().endswith(ext) for ext in excluded_exts):
-            log.info(f"Fichier '{filename}' ignoré (extension exclue).")
-            return
-
-        # Vérification de la taille du fichier
-        max_size_mb = app_config.get('max_file_size_mb', 100)
-        file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
-        if file_size_mb > max_size_mb:
-            log.warning(f"Fichier '{filename}' ignoré (taille {file_size_mb:.2f}MB > {max_size_mb}MB).")
-            return
-        
-        _, ext = os.path.splitext(filename.lower())
-        
-        content_to_classify = ""
-        
-        # P2.1: Validation MIME type basique
-        mime_type, _ = mimetypes.guess_type(file_path)
-        log.debug(f"Type MIME détecté pour '{filename}': {mime_type}")
-
-        if ext in SUPPORTED_TEXT_EXTENSIONS:
-            content_to_classify = text_extractor.extract_text(file_path)
-        # Note : Pour l'instant, on ignore les images car Mistral est un modèle texte.
-        # Pour les images, il faudrait utiliser un modèle multi-modal comme 'llava' dans Ollama.
-        elif ext in SUPPORTED_IMAGE_EXTENSIONS:
-            log.info(f"Le traitement des images via Ollama n'est pas encore implémenté. Fichier '{filename}' classé comme 'autre'.")
-            details = "Image classification with Ollama not implemented."
-
-        if content_to_classify:
-            # --- APPEL À LA NOUVELLE LOGIQUE OLLAMA ---
-            predicted_category = _get_classification_from_ollama(content_to_classify, app_config['categories'])
-        
-        other_category_name = app_config['other_category_name']
-        
-        # Si Ollama a réussi, on utilise sa prédiction, sinon on met "autre".
-        final_category = predicted_category if predicted_category else other_category_name
-        log.info(f"Catégorie finale pour '{filename}': '{final_category}'.")
-        
-        # Le reste de la logique de déplacement de fichier est la même
-        target_directory = app_config['target_directory']
-        destination_dir = os.path.join(target_directory, final_category)
-        os.makedirs(destination_dir, exist_ok=True)
-        destination_path = os.path.join(destination_dir, filename)
-
-        counter = 1
-        while os.path.exists(destination_path):
-            name, extension = os.path.splitext(filename)
-            destination_path = os.path.join(destination_dir, f"{name}_{counter}{extension}")
-            counter += 1
-        
-        # P3.2: Mode Dry-Run (Simulation)
-        dry_run = app_config.get('dry_run', False)
-        
-        if not dry_run:
-            log.info(f"Déplacement de '{file_path}' vers '{destination_path}'")
-            shutil.copy2(file_path, destination_path)
-            os.unlink(file_path)
-            status, details = "SUCCESS", ""
-            log.info(f"Classification et déplacement de '{filename}' réussis.")
-        else:
-            log.info(f"[DRY-RUN] Simulation: Déplacement de '{file_path}' vers '{destination_path}'")
-            status, details = "SKIPPED", "Dry-Run Mode"
-            # On ne supprime pas le fichier source en mode dry-run
-            
-    except Exception as e:
-        status, details = "FAILURE", str(e)
-        log.error(f"Une erreur inattendue est survenue lors du traitement de '{file_path}': {e}", exc_info=True)
-        
-        # P2.1: Gestion des erreurs et Quarantaine
-        # Si le traitement échoue, on déplace le fichier dans un dossier 'quarantine' pour ne pas bloquer le flux
+def _copy_unique(source, directory, filename):
+    """Reserve a destination exclusively, including across processes."""
+    name, ext = os.path.splitext(filename)
+    for index in range(100000):
+        path = os.path.join(directory, filename if index == 0 else f'{name}_{index}{ext}')
         try:
-            quarantine_dir = os.path.join(app_config.get('target_directory', '.'), 'quarantine')
-            os.makedirs(quarantine_dir, exist_ok=True)
-            quarantine_path = os.path.join(quarantine_dir, filename)
-            shutil.move(file_path, quarantine_path)
-            details += f" -> Moved to quarantine: {quarantine_path}"
-            log.warning(f"Fichier '{filename}' déplacé en quarantaine suite à l'erreur.")
-        except Exception as qe:
-            log.error(f"CRITIQUE: Impossible de déplacer le fichier en quarantaine: {qe}")
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out, open(source, 'rb') as inp:
+                shutil.copyfileobj(inp, out)
+                out.flush()
+                os.fsync(out.fileno())
+            shutil.copystat(source, path)
+            return path
+        except BaseException:
+            os.unlink(path)
+            raise
+    raise RuntimeError('Trop de fichiers homonymes')
 
+
+def classify_and_move_file(file_path):
+    """Classify a stable file; on failure leave the source in place for retry."""
+    log = logging.getLogger(__name__)
+    predicted, final, destination, status, details = 'N/A', 'N/A', '', 'FAILURE', ''
+    try:
+        cfg = _load_config()
+        filename = os.path.basename(file_path)
+        if os.path.islink(file_path) or not os.path.isfile(file_path):
+            raise ValueError('Fichier absent ou lien symbolique refusé')
+        before = os.stat(file_path)
+        ext = os.path.splitext(filename.lower())[1]
+        if any(filename.lower().endswith(x.lower()) for x in cfg.get('excluded_extensions', ['.tmp', '.crdownload', '.part', '.lock'])):
+            status, details = 'SKIPPED', 'Extension exclue'
+        elif before.st_size > cfg.get('max_file_size_mb', 100) * 1024 * 1024:
+            status, details = 'SKIPPED', 'Fichier trop volumineux'
+        elif ext not in SUPPORTED_TEXT_EXTENSIONS:
+            status, details = 'SKIPPED', 'Format non pris en charge'
+        else:
+            content = text_extractor.extract_text(file_path)
+            if not content.strip():
+                raise ValueError('Aucun texte extrait (document vide ou image numérisée)')
+            predicted = _get_classification_from_ollama(content, cfg['categories'])
+            if predicted not in cfg['categories']:
+                raise ValueError('Catégorie non reconnue')
+            final = predicted
+            if cfg.get('dry_run', False):
+                status, details = 'SKIPPED', 'Simulation'
+            else:
+                target = os.path.realpath(cfg['target_directory'])
+                directory = os.path.join(target, final)
+                # Reject existing symlink categories that redirect outside the target.
+                if os.path.commonpath([target, os.path.realpath(directory)]) != target:
+                    raise ValueError('Catégorie hors du dossier cible')
+                os.makedirs(directory, exist_ok=True)
+                destination = _copy_unique(file_path, directory, filename)
+                after = os.stat(file_path)
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                    os.unlink(destination)
+                    destination = ''
+                    raise RuntimeError('Le fichier source a changé pendant le traitement')
+                os.unlink(file_path)
+                status = 'SUCCESS'
+        log.info('Traitement %s: %s (%s)', status, file_path, details)
+    except Exception as e:
+        details = str(e)
+        log.exception('Échec du traitement de %s; source conservée', file_path)
     finally:
-        if status != "SKIPPED":
-             metadata_manager.log_classification(
-                original_path=file_path, final_path=destination_path if status == "SUCCESS" else "",
-                predicted_category=predicted_category, confidence_score=confidence_score,
-                final_category=final_category, status=status, details=details
-            )
+        metadata_manager.log_classification(file_path, destination, predicted, None, final, status, details)
+    return {'status': status, 'file': file_path, 'destination': destination, 'category': final, 'details': details}

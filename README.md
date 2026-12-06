@@ -1,135 +1,57 @@
-# Classif-IA - Classificateur Automatique de Documents
+# Classif-IA
 
-Classif-IA est un outil intelligent doté d'une interface web, conçu pour automatiser le tri et l'organisation de vos documents personnels. Il surveille un dossier, analyse les nouveaux fichiers grâce à l'intelligence artificielle et les déplace dans des répertoires de catégories prédéfinies, mettant ainsi fin au chaos numérique.
+Classement local de documents textuels par un modèle Ollama, avec interface Flask et surveillance d'un dossier. **L'application déplace les fichiers** : faites une sauvegarde et commencez par une simulation sur des copies.
 
----
+## Prérequis et installation
 
-### 🚀 Fonctionnalités Principales
+- Python 3.11 ou 3.12, Ollama en cours d'exécution et modèle installé : `ollama pull gemma:2b`.
+- LibreOffice (`soffice` sur le PATH) uniquement pour les formats `.doc` et `.xls`.
+- Redis et Celery sont facultatifs ; le surveillant normal utilise des threads locaux.
 
-*   **🤖 Classification Automatique :** Utilise des modèles de Machine Learning (Hugging Face Transformers) pour analyser le contenu des PDF, des fichiers texte et des images (PNG, JPG) et les assigner à la bonne catégorie.
-*   **🌐 Panneau de Contrôle Web :** Une interface utilisateur web complète pour configurer l'application, démarrer/arrêter le service, visualiser l'activité et explorer les fichiers classés. Accessible depuis votre réseau local.
-*   **⚡ Surveillance en Temps Réel :** Le moteur, basé sur `watchdog`, détecte les nouveaux fichiers dès leur apparition et lance le traitement automatiquement. Il gère également les fichiers déjà présents au démarrage.
-*   **⚙️ Configuration Flexible :** Tous les paramètres importants (dossiers source/cible, catégories) sont externalisés dans un fichier `config.json`, facilement modifiable depuis l'interface.
-*   **📂 Explorateur de Fichiers :** Visualisez directement depuis l'IHM le résultat du classement dans les dossiers de destination.
+```bash
+git clone https://github.com/divaba101/classif-ia.git
+cd classif-ia
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# Définir APP_USER et APP_PASS dans .env (identifiants uniques).
+```
 
----
+Configurer `config.json` :
 
-### 🛠️ Pile Technique
+```json
+{
+  "source_directory": "/chemin/absolu/entree",
+  "target_directory": "/chemin/absolu/classement",
+  "categories": ["facture", "contrat", "autre"],
+  "other_category_name": "autre",
+  "dry_run": true,
+  "max_file_size_mb": 100,
+  "excluded_extensions": [".tmp", ".crdownload", ".part", ".lock"]
+}
+```
 
-| Composant | Technologie |
-| :--- | :--- |
-| **Langage Principal** | Python 3.11+ |
-| **Interface & API** | Flask, Flask-SocketIO |
-| **Surveillance Fichiers**| Watchdog |
-| **IA & Classification** | PyTorch, Hugging Face Transformers |
-| **Frontend** | HTML5, CSS3, JavaScript, Bootstrap 5 |
-| **Gestion des Processus**| Subprocess, Psutil |
+Créez le dossier d'entrée. La destination ne doit pas être contenue dans l'entrée. Les catégories sont des noms de dossiers simples, sans séparateurs de chemin. `dry_run` simule le classement sans déplacer les fichiers ; passez-le à `false` après vérification. L'interface conserve les options supplémentaires lors de l'enregistrement. Redémarrez le moteur après modification de sa configuration. L'ancien paramètre `confidence_threshold` n'est pas utilisé par Ollama.
 
----
+## Démarrage et sécurité
 
-### ⚙️ Installation
+```bash
+python app.py
+# http://127.0.0.1:5500
+```
 
-Assurez-vous d'avoir Python 3.11 ou une version plus récente installée.
+Authentifiez-vous, vérifiez la configuration et démarrez le moteur depuis l'interface. Le serveur écoute uniquement sur localhost par défaut. Pour un accès distant, configurez `APP_HOST` et utilisez un proxy HTTPS correctement sécurisé : Basic Auth **sans TLS expose les identifiants**. Ne l'exposez pas directement sur Internet. `OLLAMA_URL` et `OLLAMA_MODEL` sont configurables dans `.env` ; le contenu des documents est envoyé au serveur Ollama configuré, qui doit donc être digne de confiance. Les requêtes API qui modifient l'état exigent l'en-tête `X-Classif-IA: 1` et des identifiants Basic Auth.
 
-1.  **Clonez le dépôt :**
-    ```bash
-    git clone <URL_de_votre_dépôt>
-    cd classificateur-documents-personnels
-    ```
+Le moteur surveille uniquement le premier niveau du dossier source. Il traite `.txt`, `.pdf`, `.docx`, `.xlsx`, `.doc` et `.xls`. Les images, les formats non pris en charge et les fichiers exclus ou trop volumineux restent en place. Les PDF numérisés sans texte nécessitent un OCR externe. Si l'extraction ou Ollama échoue, le fichier reste en place ; corrigez le problème puis redémarrez le moteur pour réessayer. Le critère de stabilité basé sur la taille est heuristique : pour les copies longues, privilégiez une écriture temporaire suivie d'un renommage dans le dossier surveillé.
 
-2.  **Créez et activez un environnement virtuel (recommandé) :**
-    ```bash
-    # Pour Linux/macOS
-    python3 -m venv .venv
-    source .venv/bin/activate
+L'historique SQLite est stocké dans `data/classification_history.db`, les logs dans `classify_docs.log` et l'identité du processus dans `watcher.pid`. Ces fichiers locaux peuvent contenir des informations personnelles ; sauvegardez-les et protégez leurs permissions. Les suppressions de fichiers suivis dans Git ne retirent pas les anciennes données de l'historique Git : auditez celui-ci séparément si nécessaire.
 
-    # Si erreur "Operation not permitted" (disque externe exFAT/NTFS) :
-    # Créez l'environnement sur votre disque principal (ex: dossier home)
-    python3 -m venv ~/classif-ia-venv
-    source ~/classif-ia-venv/bin/activate
+## Tests et Celery facultatif
 
-    # Pour Windows
-    python -m venv .venv
-    .\.venv\Scripts\activate
-    ```
+```bash
+pip install pytest
+python -m pytest -q
+```
 
-3.  **Installez les dépendances :**
-    ```bash
-    pip install -r requirements.txt
-    ```
-
----
-
-### 📝 Configuration Initiale (Étape Cruciale)
-
-Avant le premier lancement, vous devez configurer les chemins d'accès.
-
-1.  Ouvrez le fichier `config.json` à la racine du projet.
-2.  **Modifiez les valeurs** des clés `watched_folder` et `classified_folder_base` pour correspondre aux chemins absolus sur votre système.
-
-    **Exemple de `config.json` :**
-    ```json
-    {
-        "watched_folder": "/home/jack/Téléchargements",
-        "classified_folder_base": "/home/jack/Documents/Classified",
-        "categories": [
-            "facture",
-            "contrat",
-            "photo de vacances",
-            "document d'identité",
-            "bulletin de salaire",
-            "autre"
-        ],
-        "text_model_name": "facebook/bart-large-mnli",
-        "image_model_name": "openai/clip-vit-large-patch14",
-        "confidence_threshold": 0.7
-    }
-    ```
-
----
-
-### ▶️ Lancement de l'Application
-
-1.  Assurez-vous que votre environnement virtuel est activé.
-2.  Lancez le serveur web Flask depuis la racine du projet :
-    ```bash
-    python app.py
-    ```
-3.  Ouvrez votre navigateur et accédez à l'adresse suivante :
-    **http://127.0.0.1:5500**
-
----
-
-### 📖 Mode d'Emploi
-
-1.  **Accédez à l'IHM** via l'URL ci-dessus.
-2.  **Vérifiez votre configuration** dans l'onglet "Configuration". Apportez des modifications si nécessaire et cliquez sur "Enregistrer".
-3.  Allez dans l'onglet **"Statut & Activité"** et cliquez sur le bouton **"Démarrer"**.
-4.  Le service va d'abord traiter les fichiers déjà présents dans votre dossier de surveillance, puis se mettre en attente.
-5.  **Ajoutez de nouveaux fichiers** (PDF, JPG, PNG...) dans votre dossier de surveillance.
-6.  **Observez** les logs apparaître en temps réel dans le moniteur d'activité.
-7.  **Vérifiez** le résultat du classement dans l'onglet **"Explorateur"**.
-
----
-
-### 📁 Structure du Projet
-/classificateur-documents-personnels
-├── app.py # Serveur web Flask & API
-├── config.json # Fichier de configuration externe
-├── src/ # Moteur de classification
-│ ├── main.py # Point d'entrée du moteur
-│ ├── config.py # Chargeur de configuration
-│ ├── core/ # Logique métier principale
-│ ├── features/ # Fonctions d'extraction
-│ ├── models/ # Wrappers pour les modèles IA
-│ └── utils/ # Utilitaires (logs, etc.)
-├── templates/ # Page HTML de l'IHM
-│ └── index.html
-├── static/ # Fichiers CSS & JS de l'IHM
-│ ├── css/
-│ └── js/
-├── data/ # Données générées par l'app
-├── requirements.txt # Dépendances Python
-├── README.md # Cette documentation
-├── classify_docs.log # Fichier de log des activités
-└── watcher.pid # Stocke le PID du processus moteur
+Les tests utilisent des dossiers temporaires et simulent Ollama. Pour utiliser les tâches Celery indépendamment du surveillant, démarrez Redis puis `./run-celery-worker.sh`. Les tâches `src.tasks.classify_document` et `src.tasks.batch_classify` utilisent la configuration locale ; Redis et le worker doivent avoir accès aux mêmes fichiers. Le surveillant ne soumet pas de tâches Celery.

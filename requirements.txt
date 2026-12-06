@@ -1,56 +1,13 @@
-# Web Framework & Real-time Communication
-Flask
-Flask-SocketIO
-
-# Machine Learning & AI
-# torch est le framework de deep learning sous-jacent
-torch
-# transformers fournit les modèles pré-entraînés (BART, CLIP)
-transformers
-# sentencepiece est une dépendance de certains tokenizers de transformers
-sentencepiece
-# huggingface_hub pour le cache des modèles (P1.1)
-huggingface_hub
-# requette htpp simple
-requests
-
-# Async Queue System (P1.2)
-# Celery pour tasks asynchrones
-celery[redis]>=5.3.0
-# Redis comme broker et backend
-redis>=4.5.0
-# Kombu pour les queues et exchanges
-kombu>=5.3.0
-
-# File System Monitoring
-watchdog
-
-# Document Processing
-# PyMuPDF est utilisé pour l'extraction de texte rapide depuis les PDF
-PyMuPDF
-# Pillow est requis par transformers pour le traitement des images
-Pillow
-# python-docx est requis par transformers pour le traitement des fichiers word
-python-docx
-# openpyxl est requis par transformers pour le traitement des fichiers excel
-openpyxl
-
-# Process & System Utilities
-# psutil est utilisé pour gérer le processus du moteur (vérifier s'il existe, l'arrêter)
-psutil
-
-# Data Handling
-# pandas est utilisé pour écrire de manière structurée dans le fichier de log CSV
-pandas
-
-# Memory & Performance Monitoring (P1.3)
-# memory_profiler pour profiler l'utilisation mémoire
-memory_profiler>=0.61.0
-# Optionnellement: line_profiler pour profiler ligne par ligne
-
-# Security & Config (P2.3)
-flask-cors
-python-dotenv
-
-# API Documentation (P3.3)
-flasgger
+Flask>=3.0,<4
+Flask-SocketIO>=5.3,<6
+flasgger>=0.9.7.1,<1
+python-dotenv>=1,<2
+psutil>=5.9,<8
+requests>=2.31,<3
+watchdog>=4,<7
+PyMuPDF>=1.24,<2
+python-docx>=1.1,<2
+openpyxl>=3.1,<4
+Pillow>=10,<13
+# Optional asynchronous task API (the watcher does not require Redis).
+celery[redis]>=5.3,<6

@@ -4,11 +4,14 @@ import os
 import psutil
 import subprocess
 import time
+import sys
+import secrets
+from urllib.parse import urlsplit
+from src import config as config_module
 from functools import wraps
 from threading import Lock
 
 from flask import Flask, jsonify, render_template, request
-from flask_cors import CORS
 from flask_socketio import SocketIO
 from flasgger import Swagger
 from dotenv import load_dotenv
@@ -22,18 +25,18 @@ app = Flask(__name__)
 
 # P2.3: Chargement des variables d'environnement et Sécurité
 load_dotenv()
-CORS(app) # Active CORS
+ # Pas de CORS inter-origine par défaut
 
 # P3.3: Documentation API avec Swagger
 swagger = Swagger(app)
 
 # Clé secrète pour les sessions, nécessaire pour Socket.IO
-app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'secret_key_for_classif_ia_default')
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY') or secrets.token_hex(32)
 # asyn_mode='threading' est robuste pour les tâches de fond comme la lecture de logs
 socketio = SocketIO(app, async_mode='threading')
 
 # --- Constantes et état global ---
-CONFIG_FILE = 'config.json'
+CONFIG_FILE = config_module.CONFIG_FILE
 PID_FILE = 'watcher.pid'
 LOG_FILE = 'classify_docs.log'
 CORE_SERVICE_MODULE = 'src.main'
@@ -44,12 +47,12 @@ thread_lock = Lock()
 
 # --- P2.3: Authentification ---
 
-AUTH_USER = os.getenv('APP_USER', 'admin')
-AUTH_PASS = os.getenv('APP_PASS', 'admin')
+AUTH_USER = os.getenv('APP_USER', '')
+AUTH_PASS = os.getenv('APP_PASS', '')
 
 def check_auth(username, password):
     """Vérifie si le nom d'utilisateur et le mot de passe sont corrects."""
-    return username == AUTH_USER and password == AUTH_PASS
+    return bool(AUTH_USER and AUTH_PASS and username and password) and secrets.compare_digest(username, AUTH_USER) and secrets.compare_digest(password, AUTH_PASS)
 
 def login_required(f):
     @wraps(f)
@@ -57,39 +60,38 @@ def login_required(f):
         auth = request.authorization
         if not auth or not check_auth(auth.username, auth.password):
             return jsonify({"error": "Authentification requise"}), 401, {'WWW-Authenticate': 'Basic realm="Login Required"'}
+        if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            if request.headers.get('X-Classif-IA') != '1':
+                return jsonify({'error': 'En-tête CSRF requis'}), 403
+            origin = request.headers.get('Origin')
+            if origin and urlsplit(origin).netloc != request.host:
+                return jsonify({'error': 'Origine interdite'}), 403
         return f(*args, **kwargs)
     return decorated
 
 # --- Fonctions utilitaires pour le service ---
 
+service_lock = Lock()
+
+def get_service_process():
+    try:
+        with open(PID_FILE, encoding='utf-8') as f:
+            identity = json.load(f)
+        if not isinstance(identity, dict):
+            return None
+        process = psutil.Process(identity['pid'])
+        if abs(process.create_time() - identity['created']) > 0.01 or not process.is_running() or process.status() == psutil.STATUS_ZOMBIE:
+            return None
+        return process
+    except (OSError, ValueError, TypeError, KeyError, psutil.Error):
+        return None
+
 def get_pid_from_file():
-    """Lit le PID depuis le fichier watcher.pid."""
-    if os.path.exists(PID_FILE):
-        with open(PID_FILE, 'r') as f:
-            try:
-                return int(f.read().strip())
-            except (ValueError, TypeError):
-                return None
-    return None
+    process = get_service_process()
+    return process.pid if process else None
 
 def is_service_running():
-    """Vérifie si le service du moteur est en cours d'exécution via son PID."""
-    pid = get_pid_from_file()
-    if pid is None:
-        return False
-    # Vérifie si un processus avec ce PID existe et si son nom correspond (sécurité supplémentaire)
-    try:
-        process = psutil.Process(pid)
-        # La vérification du nom est optionnelle mais recommandée sur Linux/macOS
-        # Sur Windows, la cmdline peut être plus fiable.
-        return process.is_running()
-    except psutil.NoSuchProcess:
-        # Le processus n'existe plus, nettoyons le fichier PID s'il est obsolète
-        try:
-            os.remove(PID_FILE)
-        except OSError:
-            pass
-        return False
+    return get_service_process() is not None
 
 # --- Tâche de fond pour la surveillance des logs ---
 
@@ -102,17 +104,23 @@ def log_watcher_thread():
     while not os.path.exists(LOG_FILE):
         time.sleep(1)
 
-    with open(LOG_FILE, 'r', encoding='utf-8') as f:
-        # Se positionne à la fin du fichier
-        f.seek(0, 2)
-        while True:
-            line = f.readline()
-            if line:
-                # Diffuse la nouvelle ligne à tous les clients connectés
-                socketio.emit('new_log_line', {'log': line.strip()})
-                logging.debug(f"Log envoyé au client: {line.strip()}")
-            # Pause pour ne pas surcharger le CPU
-            socketio.sleep(0.1)
+    # Reopen after log rotation or truncation so the UI continues to receive logs.
+    while True:
+        try:
+            with open(LOG_FILE, 'r', encoding='utf-8') as f:
+                f.seek(0, 2)
+                identity = os.fstat(f.fileno()).st_ino
+                while os.path.exists(LOG_FILE) and os.stat(LOG_FILE).st_ino == identity:
+                    if os.path.getsize(LOG_FILE) < f.tell():
+                        f.seek(0)
+                    line = f.readline()
+                    if line:
+                        socketio.emit('new_log_line', {'log': line.strip()})
+                    else:
+                        socketio.sleep(0.1)
+        except OSError:
+            socketio.sleep(1)
+
 
 # --- Routes de l'application web et de l'API ---
 
@@ -169,14 +177,22 @@ def save_config():
       500:
         description: Erreur serveur
     """
-    new_config = request.json
-    if not new_config:
+    new_config = request.get_json(silent=True)
+    if not isinstance(new_config, dict) or not new_config:
         return jsonify({"error": "Aucune donnée de configuration reçue."}), 400
     try:
-        with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
-            json.dump(new_config, f, indent=4, ensure_ascii=False)
+        try:
+            with open(CONFIG_FILE, encoding='utf-8') as f:
+                existing = json.load(f)
+        except FileNotFoundError:
+            existing = {}
+        existing.update(new_config)
+        config_module.CONFIG_FILE = CONFIG_FILE
+        config_module.save_config(existing)
         logging.info("Configuration sauvegardée avec succès.")
         return jsonify({"message": "Configuration sauvegardée avec succès."})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         logging.error(f"Erreur lors de la sauvegarde de la configuration: {e}")
         return jsonify({"error": str(e)}), 500
@@ -214,23 +230,18 @@ def start_service():
       500:
         description: Erreur au démarrage
     """
-    if is_service_running():
-        return jsonify({"error": "Le service est déjà en cours d'exécution."}), 409
-
-    try:
-        # Utilise 'python3 -m src.main' pour lancer le module comme script
-        # Popen est non-bloquant
-        process = subprocess.Popen(['python3', '-m', CORE_SERVICE_MODULE])
-
-        # Stocke le PID du nouveau processus
-        with open(PID_FILE, 'w') as f:
-            f.write(str(process.pid))
-
-        logging.info(f"Service démarré avec le PID: {process.pid}")
-        return jsonify({"status": "starting", "pid": process.pid})
-    except Exception as e:
-        logging.error(f"Erreur lors du démarrage du service: {e}")
-        return jsonify({"error": str(e)}), 500
+    with service_lock:
+        if is_service_running():
+            return jsonify({"error": "Le service est déjà en cours d'exécution."}), 409
+        try:
+            process = subprocess.Popen([sys.executable, '-m', CORE_SERVICE_MODULE])
+            identity = {'pid': process.pid, 'created': psutil.Process(process.pid).create_time()}
+            with open(PID_FILE, 'w', encoding='utf-8') as f:
+                json.dump(identity, f)
+            return jsonify({"status": "starting", "pid": process.pid})
+        except Exception as e:
+            logging.exception('Erreur au démarrage')
+            return jsonify({"error": str(e)}), 500
 
 @app.route('/api/service/stop', methods=['POST'])
 @login_required
@@ -248,36 +259,23 @@ def stop_service():
       500:
         description: Erreur à l'arrêt
     """
-    pid = get_pid_from_file()
-    if not pid or not is_service_running():
-        return jsonify({"error": "Le service n'est pas en cours d'exécution."}), 404
-
-    try:
-        parent = psutil.Process(pid)
-        # Termine d'abord les processus enfants, puis le parent
-        for child in parent.children(recursive=True):
-            child.terminate()
-        parent.terminate()
-
-        # Attend que les processus se terminent gracieusement
-        gone, alive = psutil.wait_procs([parent], timeout=3)
-        # Si des processus sont toujours vivants, force leur arrêt
-        for p in alive:
-            p.kill()
-
-        logging.info(f"Service avec PID {pid} arrêté.")
-    except psutil.NoSuchProcess:
-        logging.warning(f"Le processus avec PID {pid} n'existait déjà plus lors de la tentative d'arrêt.")
-        pass # Le processus est déjà mort, c'est OK
-    except Exception as e:
-        logging.error(f"Erreur lors de l'arrêt du service: {e}")
-        return jsonify({"error": str(e)}), 500
-    finally:
-        # Supprime le fichier PID dans tous les cas
+    with service_lock:
+        parent = get_service_process()
+        if not parent:
+            return jsonify({"error": "Le service n'est pas en cours d'exécution."}), 404
+        try:
+            parent.terminate()
+            # The watcher drains its own workers before exiting.
+            parent.wait(timeout=10)
+        except psutil.TimeoutExpired:
+            return jsonify({"error": "Arrêt en cours : des traitements sont encore actifs."}), 409
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.Error as e:
+            return jsonify({"error": str(e)}), 500
         if os.path.exists(PID_FILE):
             os.remove(PID_FILE)
-
-    return jsonify({"status": "stopped"})
+        return jsonify({"status": "stopped"})
 
 @app.route('/api/browse_classified', methods=['GET'])
 @login_required
@@ -307,7 +305,9 @@ def browse_classified():
     tree = {}
     for root, dirs, files in os.walk(target_dir):
         # Crée un chemin relatif pour l'utiliser comme clé dans l'objet JSON
-        path = root.replace(target_dir, '').lstrip(os.sep)
+        path = os.path.relpath(root, target_dir)
+        if path == '.':
+            path = ''
         path_parts = path.split(os.sep) if path else []
 
         # Navigue dans l'arborescence 'tree' pour insérer le dossier/fichier
@@ -326,11 +326,14 @@ def browse_classified():
 # --- Gestionnaires d'événements Socket.IO ---
 
 @socketio.on('connect')
-def handle_connect():
+def handle_connect(auth=None):
     """
     Gère la connexion d'un nouveau client WebSocket.
     Démarre le thread de surveillance des logs si ce n'est pas déjà fait.
     """
+    credentials = request.authorization
+    if not credentials or not check_auth(credentials.username, credentials.password):
+        return False
     global thread
     with thread_lock:
         if thread is None:
@@ -343,8 +346,10 @@ def handle_connect():
 # --- Point d'entrée principal ---
 
 if __name__ == '__main__':
-    logging.info("Démarrage du serveur Flask sur http://0.0.0.0:5500")
-    logging.info(f"🔐 Authentification requise : User='{AUTH_USER}', Password='{AUTH_PASS}'")
+    if not AUTH_USER or not AUTH_PASS or (AUTH_USER == 'admin' and AUTH_PASS == 'admin'):
+        raise SystemExit('Définissez APP_USER et APP_PASS avec des identifiants non triviaux.')
+    host = os.getenv('APP_HOST', '127.0.0.1')
+    logging.info('Démarrage du serveur sur %s:5500', host)
     # Utilise socketio.run pour démarrer le serveur, ce qui est correct pour Flask-SocketIO
     # allow_unsafe_werkzeug=True est nécessaire pour les versions récentes avec le mode 'threading'
-    socketio.run(app, host='0.0.0.0', port=5500, debug=False, allow_unsafe_werkzeug=True)
+    socketio.run(app, host=host, port=5500, debug=False, allow_unsafe_werkzeug=True)

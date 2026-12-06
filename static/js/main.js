@@ -51,13 +51,19 @@ document.addEventListener('DOMContentLoaded', () => {
     function appendLog(message) {
         // Ajoute simplement le message au contenu du log
         // Les messages contenant du HTML (comme les spans pour la couleur) seront interprétés.
-        logContent.innerHTML += `${message}<br>`;
+        const line = document.createElement('div');
+        line.textContent = message;
+        logContent.appendChild(line);
+        while (logContent.childNodes.length > 1000) logContent.removeChild(logContent.firstChild);
         logContainer.scrollTop = logContainer.scrollHeight; // Auto-scroll
     }
 
     // --- Fonctions d'API ---
     async function fetchApi(endpoint, options = {}) {
         try {
+            if (options.method && options.method !== 'GET') {
+                options.headers = { ...options.headers, 'X-Classif-IA': '1' };
+            }
             const response = await fetch(endpoint, options);
             if (!response.ok) {
                 const errorData = await response.json();
@@ -68,7 +74,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return text ? JSON.parse(text) : {};
         } catch (error) {
             console.error(`Error with endpoint ${endpoint}:`, error);
-            appendLog(`<span style="color: red;">ERREUR API: ${error.message}</span>`);
+            appendLog(`ERREUR API: ${error.message}`);
         }
     }
 
@@ -90,7 +96,9 @@ document.addEventListener('DOMContentLoaded', () => {
             document.getElementById('source_directory').value = data.source_directory || '';
             document.getElementById('target_directory').value = data.target_directory || '';
             document.getElementById('categories').value = data.categories ? data.categories.join('\n') : '';
-            document.getElementById('confidence_threshold').value = data.confidence_threshold || 0.7;
+            document.getElementById('max_file_size_mb').value = data.max_file_size_mb ?? 100;
+            document.getElementById('excluded_extensions').value = (data.excluded_extensions ?? ['.tmp', '.crdownload', '.part', '.lock']).join(', ');
+            document.getElementById('dry_run').checked = data.dry_run ?? false;
             document.getElementById('other_category_name').value = data.other_category_name || 'autre';
         }
     }
@@ -100,8 +108,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const newConfig = {
             source_directory: document.getElementById('source_directory').value,
             target_directory: document.getElementById('target_directory').value,
-            categories: document.getElementById('categories').value.split('\n').filter(c => c.trim() !== ''),
-            confidence_threshold: parseFloat(document.getElementById('confidence_threshold').value),
+            categories: document.getElementById('categories').value.split('\n').map(c => c.trim()).filter(Boolean),
+            max_file_size_mb: Number(document.getElementById('max_file_size_mb').value),
+            excluded_extensions: document.getElementById('excluded_extensions').value.split(',').map(x => x.trim()).filter(Boolean),
+            dry_run: document.getElementById('dry_run').checked,
             other_category_name: document.getElementById('other_category_name').value,
         };
 
@@ -158,7 +168,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- Connexion WebSocket ---
     const socket = io();
     socket.on('connect', () => {
-        appendLog('<span style="color: #0d6efd;">Connecté au serveur en temps réel.</span>');
+        appendLog('Connecté au serveur en temps réel.');
     });
 
     socket.on('new_log_line', (data) => {
@@ -171,7 +181,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     socket.on('connection_status', (data) => {
-         appendLog(`<span style="color: #6c757d;">${data.message}</span>`);
+         appendLog(data.message);
     });
 
     // --- Initialisation des Écouteurs d'Événements ---
@@ -181,6 +191,7 @@ document.addEventListener('DOMContentLoaded', () => {
         logOverlay.classList.remove('d-none'); 
         
         await fetchApi('/api/service/start', { method: 'POST' });
+        setTimeout(fetchServiceStatus, 1000);
         // Pas besoin de rafraîchir le statut ici, on attend le log de confirmation via WebSocket.
     });
 
